@@ -97,3 +97,18 @@ def sweep_job_chart(summary, nmax):
                         name=f"スレッド数 {t}", marker_symbol=SYMBOLS[k % 4])
     return _layout(fig, f"1 ジョブあたりの回路の計算時間(n={nmax}、中央値)", "ワーカー数", "秒",
                    xaxis=dict(tickvals=sorted(summary["workers"].unique())))
+
+
+def qec_chart(scan):
+    """物理エラー率 p と論理エラー率の関係(両対数)。0 は対数軸に描けないので除く。点線は「誤り訂正なし」の目安 y=x。"""
+    fig = go.Figure()
+    for i, d in enumerate(scan.distances):
+        pts = [(p, r) for p, r in zip(scan.ps, scan.rates[d]) if r > 0]
+        if pts:
+            fig.add_scatter(x=[a for a, _ in pts], y=[b for _, b in pts], mode="lines+markers", name=f"符号距離 d={d}",
+                            marker_symbol=SYMBOLS[i % len(SYMBOLS)])
+    fig.add_scatter(x=scan.ps, y=scan.ps, mode="lines", name="目安: 論理 = 物理(y=x)", line=dict(color=GRAY, dash="dot"))
+    fig = _layout(fig, "物理エラー率と論理エラー率(両対数)", "物理エラー率 p", "論理エラー率")
+    fig.update_xaxes(type="log")
+    fig.update_yaxes(type="log")
+    return fig

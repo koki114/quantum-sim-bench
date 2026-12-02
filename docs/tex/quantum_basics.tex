@@ -1,0 +1,325 @@
+\documentclass[a4paper,11pt]{ltjsarticle}
+\usepackage[margin=25mm]{geometry}
+\usepackage{amsmath,amssymb,braket,booktabs,graphicx,tcolorbox,hyperref,enumitem,array}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\setlist{itemsep=2pt,topsep=3pt}
+\newtcolorbox{point}[1][]{colback=blue!4,colframe=blue!50!black,title=#1,fonttitle=\bfseries,boxrule=0.6pt}
+\newtcolorbox{caution}[1][]{colback=orange!8,colframe=orange!70!black,title=#1,fonttitle=\bfseries,boxrule=0.6pt}
+\newcommand{\code}[1]{\texttt{#1}}
+\title{quantum-sim-bench のための量子計算入門\\\large 状態ベクトル・GHZ・QFT・ベンチマーク・誤り訂正(QEC)}
+\author{quantum-sim-bench 付属資料}
+\date{2026年12月2日}
+\begin{document}
+\maketitle
+
+\begin{abstract}\noindent
+この資料は、アプリ quantum-sim-bench(NumPy による状態ベクトル・シミュレータ)の中身を理解するために必要な量子計算の知識を、「アプリの画面・コードのどこに対応するか」と結びつけて説明します。
+前半(2〜6章)は状態ベクトル・ゲート・GHZ・QFT とメモリ、中盤(7〜8章)は性能測定、後半(9〜10章)は量子誤り訂正の入門です。
+必要な数学は、複素数と行列の積だけです。
+\end{abstract}
+
+\tableofcontents
+
+%-------------------------------------------------------------
+\section{全体像: このアプリは何をしているか}
+量子コンピュータの計算を、普通のコンピュータ(CPU)で再現して、その正しさと計算コストを調べるアプリです。
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+アプリのタブ & 何をするか & この資料の章 \\
+\midrule
+① 回路を試す & 回路を実行し、測定確率・振幅を表示 & 2〜6 \\
+② 規模とコスト & 量子ビット数 $n$ とメモリの関係 & 3 \\
+③ 性能測定 & 時間・メモリ・ばらつきの測定 & 7 \\
+④ 並列実行の実測例 & ワーカー数×スレッド数 & 8 \\
+⑤ 数式としくみ & 数式とコードの対応 & 2〜5 \\
+⑥ 誤り訂正(QEC) & 反復符号の論理エラー率 & 9〜10 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{caution}[このアプリの限界(先に読んでください)]
+\begin{itemize}
+\item 扱うのは\textbf{ノイズのない理想的な純粋状態}です(①〜④)。実機のノイズや密度行列は扱いません。
+\item 実行はすべて\textbf{CPU}です。GPU・Slurm・複数ノードは未対応です。
+\item ⑥の誤り訂正は、最も単純な\textbf{反復符号}だけです。表面符号や、量子ビット誤りの全部を訂正する符号ではありません。
+\end{itemize}
+\end{caution}
+
+%-------------------------------------------------------------
+\section{量子ビットと状態ベクトル}
+\subsection{1量子ビット}
+普通のビットは 0 か 1 のどちらかです。量子ビットの状態は、2つの複素数 $\alpha,\beta$ で表します。
+\[
+\ket{\psi}=\alpha\ket{0}+\beta\ket{1},\qquad
+\ket{0}=\begin{pmatrix}1\\0\end{pmatrix},\
+\ket{1}=\begin{pmatrix}0\\1\end{pmatrix},\qquad |\alpha|^2+|\beta|^2=1 .
+\]
+\begin{itemize}
+\item $\alpha,\beta$ を\textbf{複素振幅}と呼びます。
+\item 測定すると、0 が確率 $|\alpha|^2$、1 が確率 $|\beta|^2$ で得られます(\textbf{ボルンの規則})。
+\item 全確率の和が1になる条件 $|\alpha|^2+|\beta|^2=1$ を\textbf{正規化}といいます。
+\item 振幅の大きさだけでなく\textbf{位相}(複素数の角度)も状態の一部です。確率には直接出ませんが、ゲートを重ねたときの強め合い・打ち消し合い(\textbf{干渉})を決めます。
+\end{itemize}
+
+\subsection{$n$ 量子ビット}
+$n$ 個の量子ビットの状態は、ビット列 $x\in\{0,1\}^n$ ごとに1つの複素振幅 $\alpha_x$ をもつ、長さ $2^n$ のベクトルです。
+\[
+\ket{\psi}=\sum_{x=0}^{2^n-1}\alpha_x\ket{x},\qquad P(x)=|\alpha_x|^2,\qquad \sum_x|\alpha_x|^2=1 .
+\]
+2量子ビットなら $\ket{00},\ket{01},\ket{10},\ket{11}$ の4個です。これが「状態ベクトル方式」の名前の由来で、アプリの \code{statevector.py} は長さ $2^n$ の \code{complex128} 配列をそのまま持ちます。
+
+\begin{point}[アプリの規約: ビット順]
+量子ビット0番は、ビット列の\textbf{左端(最上位ビット)}です。3量子ビットの \code{100} は「0番が1、1番と2番が0」で、配列の添字 4 に対応します。ライブラリによっては逆順(Qiskit は右端が0番)なので、比較するときは注意が必要です(アプリのテストでは順序を対応づけて Qiskit と照合しています)。
+\end{point}
+
+\subsection{もつれ}
+状態が「量子ビットごとの状態の積」に分解できないとき、\textbf{もつれ}ているといいます。例えば $\tfrac{1}{\sqrt2}(\ket{00}+\ket{11})$ は、どちらの量子ビットも単独の状態では書けません。次章以降の GHZ 状態はその代表例です。
+
+%-------------------------------------------------------------
+\section{メモリはなぜ指数的に増えるか}
+各振幅は倍精度複素数で、実部8バイト＋虚部8バイトの合計16バイトです。したがって
+\[
+M \approx 16\times 2^{n}\ \text{バイト}.
+\]
+\begin{center}
+\begin{tabular}{rrr}
+\toprule
+$n$ & 振幅の数 $2^n$ & 理論メモリ \\
+\midrule
+10 & 1,024 & 16 KiB \\
+20 & 1,048,576 & 16 MiB \\
+25 & 33,554,432 & 512 MiB \\
+30 & 1,073,741,824 & 16 GiB \\
+\bottomrule
+\end{tabular}
+\end{center}
+$n$ が 1 増えるごとにメモリも計算量も2倍です。これが、量子コンピュータを古典コンピュータで効率よくシミュレーションできないとされる直観的な理由です。ただしこの式は\textbf{状態ベクトル本体の理論値}であり、計算中のピークは一時配列のため大きくなります(アプリの実測では約3倍)。また、Stim のような別方式(10章)や、テンソルネットワーク(MPS)には当てはまりません。
+
+\begin{center}
+\includegraphics[width=0.62\linewidth]{fig_memory.png}
+\end{center}
+
+%-------------------------------------------------------------
+\section{量子ゲートと量子回路}
+\subsection{ゲートは行列}
+量子ゲートは、状態ベクトルにかける\textbf{ユニタリ行列}($U^\dagger U=I$)です。ユニタリ行列は長さ(正規化)を保ちます。
+\[
+H=\frac1{\sqrt2}\begin{pmatrix}1&1\\1&-1\end{pmatrix},\quad
+X=\begin{pmatrix}0&1\\1&0\end{pmatrix},\quad
+Z=\begin{pmatrix}1&0\\0&-1\end{pmatrix},\quad
+\mathrm{CX}=\begin{pmatrix}1&0&0&0\\0&1&0&0\\0&0&0&1\\0&0&1&0\end{pmatrix}.
+\]
+\begin{itemize}
+\item $H$(アダマール): $\ket0\mapsto(\ket0+\ket1)/\sqrt2$。重ね合わせを作ります。
+\item $X$: ビット反転。$\ket0\leftrightarrow\ket1$。
+\item $Z$: 位相反転。$\ket1$ の符号だけを変えます。
+\item CX(制御NOT): 制御ビットが1のときだけ、標的ビットを反転します。
+\item アプリにはほかに CP(制御位相)・SWAP(入れ替え)・RY/RZ(回転)があります。
+\end{itemize}
+
+\subsection{実装: 全体の行列を作らない}
+$n$ 量子ビット全体の行列は $2^n\times2^n$ で、巨大です。アプリは、状態を $n$ 本の軸をもつ配列 $(2,2,\dots,2)$ とみなし、ゲート(2×2 や 4×4)を該当する軸だけに \code{tensordot} で作用させます。1ゲートの計算量は $O(2^n)$ です。
+なお、全体の行列を直接作る別実装(密行列、$n\le9$)を、正しさの検証用にテストで使っています。
+
+%-------------------------------------------------------------
+\section{GHZ 状態と QFT}
+\subsection{GHZ 状態}
+\[
+\ket{\mathrm{GHZ}_n}=\frac{\ket{0}^{\otimes n}+\ket{1}^{\otimes n}}{\sqrt2}.
+\]
+作り方: 0番に $H$ をかけ、0番を制御ビットとして他の量子ビットへ CX を順に作用させます。3量子ビットの場合:
+\begin{align*}
+\ket{000}
+&\xrightarrow{H_0}\tfrac1{\sqrt2}(\ket{000}+\ket{100})\\
+&\xrightarrow{\mathrm{CX}_{0\to1}}\tfrac1{\sqrt2}(\ket{000}+\ket{110})\\
+&\xrightarrow{\mathrm{CX}_{0\to2}}\tfrac1{\sqrt2}(\ket{000}+\ket{111}).
+\end{align*}
+\textbf{読み方}: 測定すると \code{000} か \code{111} が確率 $1/2$ ずつで得られ、\code{010} などは決して出ません。アプリの「はじめに」のデモの結果(理論確率と測定頻度がともに約0.5ずつ)はこれです。GHZ 状態は、量子ビットの強い相関(もつれ)を示す代表例です。
+
+\subsection{量子フーリエ変換(QFT)}
+$N=2^n$ として、基底状態 $\ket{x}$ を次の状態に写します。
+\[
+\mathrm{QFT}\ket{x}=\frac1{\sqrt N}\sum_{y=0}^{N-1}e^{2\pi i\,xy/N}\ket{y}.
+\]
+\begin{itemize}
+\item 古典の離散フーリエ変換(DFT)と同じ変換を、振幅のベクトルに施すものです。アプリでは、$\sqrt N\cdot$\code{numpy.fft.ifft}(符号の規約が $e^{+i\cdots}$)との一致をテストしています。
+\item 回路は、$H$ と制御位相 CP の組み合わせ($O(n^2)$ ゲート)と、最後のビット順入れ替え(SWAP)です。
+\item 位相 $e^{2\pi ixy/N}$ は、確率($|\cdot|^2$)には現れません。アプリの「位相」グラフで見えるのはこの部分です。
+\item QFT は位相推定や Shor のアルゴリズムの部品です。
+\end{itemize}
+\textbf{確認問題}: $n=1$ のとき QFT は $H$ と一致します($N=2$、$e^{\pi i xy}=(-1)^{xy}$)。
+
+%-------------------------------------------------------------
+\section{計算が合っているか、どう確かめるか}
+シミュレータの正しさは、独立な方法との一致で確かめます。
+\begin{center}
+\begin{tabular}{@{}lp{0.72\linewidth}@{}}
+\toprule
+方法 & 内容 \\
+\midrule
+解析解 & GHZ の $(\ket{0\cdots0}+\ket{1\cdots1})/\sqrt2$、QFT の $e^{2\pi ijk/N}/\sqrt N$ と比較(誤差 $10^{-16}$ 程度) \\
+密行列 & 別実装($2^n\times2^n$ のユニタリを構築、$n\le9$)と一致 \\
+Qiskit & 独立ライブラリの Statevector と一致(ビット順を対応づけ) \\
+統計 & 正規化、サンプリング頻度と理論確率の距離(TVD)、乱数シードの再現性 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{TVD(全変動距離)}: 2つの確率分布 $P,\hat P$ の差 $\tfrac12\sum_x|P(x)-\hat P(x)|$。0 で完全一致、1 で重ならない。有限回の測定では、一致していても 0 にはなりません(ショット数が増えると小さくなる)。
+
+\begin{point}[理論値・実測値・推定値]
+アプリは3つを区別して表示します。\textbf{理論値}は式から($16\cdot2^n$)、\textbf{実測値}は実際に測った値、\textbf{推定値}は経験則からの見積もりです。混ぜて語らないことが、性能評価の基本です。
+\end{point}
+
+%-------------------------------------------------------------
+\section{ベンチマークの基本}
+同じ条件で複数回測り、ばらつきも合わせて報告します。
+\begin{itemize}
+\item \textbf{ウォームアップ}: 測定に含めない準備実行(キャッシュ・初期化の影響を除く)。
+\item \textbf{平均・中央値・標準偏差}。中央値は外れ値に強い。
+\item \textbf{変動係数 CV} $=$ 標準偏差 $/$ 平均。ばらつきを割合で表す。
+\item \textbf{時間}は \code{perf\_counter}(壁時計時間)、\textbf{メモリ}は別実行で \code{tracemalloc}(Python/NumPy の確保量のピーク。OS 全体の使用量ではない)。
+\item $n$ が小さい範囲では、時間は計算ではなく準備時間に支配され、単調に増えないことがあります。
+\end{itemize}
+
+%-------------------------------------------------------------
+\section{並列実行の考え方}
+\begin{itemize}
+\item \textbf{ワーカー数}: 独立なジョブを同時に動かす数(\textbf{スループット}を上げる)。
+\item \textbf{スレッド数}: 1つのジョブの内部で、BLAS(行列演算ライブラリ)が計算を分担する数。
+\item 並列にしても CPU のコア・キャッシュ・メモリ帯域は共有されるので、\textbf{1ジョブあたりの時間は伸びることがあり}、必ず速くなるとは限りません。バッチ全体の壁時計時間と、1ジョブの計算時間は別の量です。
+\end{itemize}
+\textbf{実測例(i7-8550U ノートPC・QFT $n=16,18$・3ラウンド)}: ワーカーを1→4に増やすと壁時計時間は約2.1倍速くなったが、1ジョブの回路時間($n=18$)は 0.99 秒から 2.04 秒へ約2倍に伸びた。
+
+\begin{caution}[この実測から言えないこと]
+スレッド数の効果(範囲が重なり断定できない)、伸びの原因(メモリ帯域・ハイパースレッディング・周波数の切り分けはしていない)、最適設定、他の PC・GPU・クラスタへの一般化。
+\end{caution}
+
+%-------------------------------------------------------------
+\section{量子誤り訂正(QEC)入門}
+\subsection{なぜ必要か}
+量子ビットは環境との相互作用で壊れやすく、現実のゲートの誤り率は $10^{-3}$ 程度といわれます。有用なアルゴリズムは、非常に多くのゲート($10^{9}$ 回級)を必要としうるため、そのままでは動きません。そこで、\textbf{複数の物理量子ビットで1つの論理量子ビットを作り、誤りを検出して直す}のが量子誤り訂正で、誤り耐性量子計算(FTQC)の中核です。
+
+\subsection{古典の反復符号}
+古典なら、ビットを3回コピーして多数決をとれば、1つ反転しても直せます($0\to000$)。量子では次の2つの壁があります。
+\begin{enumerate}
+\item \textbf{複製不可能定理}: 未知の量子状態は、コピーできません。
+\item \textbf{測定すると壊れる}: 中身を直接測ると、重ね合わせが失われます。
+\end{enumerate}
+
+\subsection{3量子ビットのビット反転符号}
+コピーする代わりに、\emph{もつれさせて}符号化します。
+\[
+\alpha\ket0+\beta\ket1\ \longmapsto\ \alpha\ket{000}+\beta\ket{111}.
+\]
+(0番に状態を置き、CX を2回かけて作ります。これは状態のコピーではありません。)
+中身($\alpha,\beta$)を測らず、\textbf{隣同士が揃っているか}だけを測ります。これが\textbf{症候測定(シンドローム測定)}で、観測量は $Z_0Z_1$ と $Z_1Z_2$ です。
+\begin{center}
+\begin{tabular}{ccl}
+\toprule
+$Z_0Z_1$ & $Z_1Z_2$ & 推定される誤り \\
+\midrule
+$+1$ & $+1$ & なし \\
+$-1$ & $+1$ & 0番が反転($X_0$) \\
+$-1$ & $-1$ & 1番が反転($X_1$) \\
+$+1$ & $-1$ & 2番が反転($X_2$) \\
+\bottomrule
+\end{tabular}
+\end{center}
+症候は誤りの位置だけを教え、$\alpha,\beta$ には触れないので、重ね合わせが保たれます。症候から誤りを推定する計算を\textbf{デコーダ}といいます。
+
+\begin{caution}[この符号の限界]
+この符号が直せるのは\textbf{ビット反転($X$誤り)だけ}です。位相反転($Z$誤り)は直せません。位相反転も扱うには、アダマールで基底を変えた対称な符号を組み合わせます(Shor の9量子ビット符号)。実用的な符号(表面符号など)は、両方の誤りを同時に扱います。
+\end{caution}
+
+\subsection{符号距離と論理エラー率}
+$d$ 個の物理ビットで作る反復符号の\textbf{符号距離}は $d$ です。反転が $(d+1)/2$ 個以上起きると、多数決を間違えます。独立にビット反転が確率 $p$ で起きるとすると、
+\[
+p_L=\sum_{k=(d+1)/2}^{d}\binom dk p^k(1-p)^{d-k}.
+\]
+$d=3$ なら $p_L=3p^2-2p^3$ で、$p=0.01$ のとき $p_L\approx2.98\times10^{-4}$ です(物理エラー率の約 1/34)。つまり、$p$ が小さければ $p$ の累乗で効いて、符号距離を上げるほど急に小さくなります。$p$ が大きすぎると逆効果になり、この境目が\textbf{閾値}です。
+\[
+p_L\ \propto\ \left(\frac{p}{p_{\mathrm{th}}}\right)^{(d+1)/2}\quad(\text{おおよその振る舞い}).
+\]
+
+%-------------------------------------------------------------
+\section{アプリの⑥タブ: Stim と PyMatching}
+\subsection{何を計算しているか}
+\begin{enumerate}
+\item \textbf{Stim}: 反復符号の回路(症候測定のラウンドを含む)に、ゲート・リセット・測定・データ量子ビットの待機で確率 $p$ の誤りを入れ、症候(検出イベント)を大量にサンプリングする。
+\item \textbf{PyMatching}: 症候から、最もありそうな誤りを、\emph{最小重み完全マッチング}で推定する(デコーダ)。
+\item 復号した結果が、論理量子ビットの値と違っていた割合を、\textbf{論理エラー率}として数える。
+\end{enumerate}
+
+\begin{point}[Stim が速い理由]
+Stim は\textbf{安定化状態}(Clifford 回路で作れる状態)を、$2^n$ 個の振幅ではなく、$O(n^2)$ ビット程度の表(タブロー)で持ちます(Gottesman--Knill の定理)。そのため数百〜数千量子ビットの符号を扱えます。代わりに、$T$ ゲートのような Clifford でないゲートは扱えません。状態ベクトル法(①〜④)とは、得意・不得意が逆の関係です。
+\end{point}
+
+\subsection{結果の読み方}
+\begin{center}
+\includegraphics[width=0.7\linewidth]{fig_threshold.png}
+\end{center}
+\begin{itemize}
+\item \textbf{左側($p$ が小さい)}: 符号距離 $d$ が大きいほど論理エラー率が低い(符号が効いている)。
+\item \textbf{右側($p$ が大きい)}: $d$ を上げても改善せず、逆に悪化する。
+\item 曲線が交わる付近が\textbf{閾値}の目安。この実験では約 $5\%$ 付近です。
+\item 点線($y=x$)は、符号を使わない1ビットの目安です。
+\end{itemize}
+
+\begin{caution}[閾値の数字を一人歩きさせない]
+ここで出る約5\%は、\emph{この回路・このノイズモデル・このデコーダ}での値であり、ビット反転しか直せない単純な反復符号の値です。表面符号の閾値(回路レベルで約1\%と言われる)や、実機のエラー率と比較してはいけません。また、ここでの論理エラー率は全ラウンドの累積です。単純な式($d=3,\ p=0.01$ で約 $3\times10^{-4}$)より大きい(図の実測で約 $6\times10^{-3}$)のは、回路中の誤りの場所が多く、症候測定自体にも誤りが入るからです。
+\end{caution}
+
+\subsection{次に学ぶこと}
+\begin{enumerate}
+\item 位相反転も含めた符号(Shor 符号、CSS 符号、スタビライザー形式)。
+\item \textbf{表面符号}: 2次元格子上の符号。局所的な測定だけで、閾値が高い(約1\%)ため実機の有力候補。
+\item デコーダの高速化と、リアルタイム性。
+\item 誤り耐性量子計算(FTQC)の\textbf{資源見積もり}: 論理エラー率、符号距離、論理ゲート数から、物理量子ビット数と実行時間を見積もる。
+\end{enumerate}
+
+%-------------------------------------------------------------
+\section{用語まとめ・想定質問}
+\subsection{一文での復習}
+\begin{center}
+\begin{tabular}{@{}lp{0.72\linewidth}@{}}
+\toprule
+用語 & 一文での説明 \\
+\midrule
+状態ベクトル & $n$ 量子ビットの状態を、$2^n$ 個の複素振幅で表したもの \\
+ユニタリ行列 & 長さ(確率の総和)を保つ行列。量子ゲートの数学的な正体 \\
+もつれ & 複数の量子ビットが、1つずつの状態の積で書けない関係 \\
+GHZ 状態 & 全0と全1の重ね合わせ。もつれの代表例 \\
+QFT & 古典の離散フーリエ変換に対応する量子回路 \\
+症候 & 隣り合う量子ビットが揃っているかの測定結果(情報そのものは測らない) \\
+符号距離 $d$ & 論理情報を壊すのに必要な最小の誤り数 \\
+閾値 & これより物理エラー率が低ければ、$d$ を上げるほど論理エラーが減る境目 \\
+デコーダ & 症候から、起きた誤りを推定する計算 \\
+Stim & Clifford 回路を高速にシミュレーションする安定化状態シミュレータ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{面談で聞かれそうな質問と答えの骨子}
+\begin{enumerate}
+\item \textbf{なぜ状態ベクトル法は $n=30$ 程度が限界か?}\
+振幅が $2^n$ 個で、倍精度複素数は16バイトなので、$n=30$ で16~GiB。計算中のピークは約3倍になる。
+\item \textbf{状態ベクトル法と Stim の違いは?}\
+前者は任意の回路を扱えるが指数的に重い。後者は Clifford 回路に限るが、多項式時間で、QEC の研究に向く。
+\item \textbf{量子では、なぜ単純なコピーで誤りを直せないのか?}\
+複製不可能定理と、測定で状態が壊れるため。もつれを使い、症候だけを測る。
+\item \textbf{閾値とは?}\
+物理エラー率が閾値より低いと、符号距離を上げるほど論理エラー率が急速に下がる境目。値は符号・ノイズモデル・デコーダに依存する。
+\item \textbf{このアプリの限界は?}\
+ノイズなしの純粋状態(①〜④)、1台のPCでの計測、反復符号のみ(⑥)、GPU・クラスタ未対応。
+\end{enumerate}
+
+\section*{参考文献(自分で確認すること)}
+\begin{itemize}
+\item Nielsen \& Chuang, \emph{Quantum Computation and Quantum Information}(状態・ゲート・QFT・誤り訂正の標準教科書)
+\item Gidney, ``Stim: a fast stabilizer circuit simulator'', Quantum 5, 497 (2021)
+\item Higgott \& Gidney, ``Sparse Blossom: correcting a million errors per core second with minimum-weight matching'' (PyMatching 2)
+\item Fowler et al., ``Surface codes: Towards practical large-scale quantum computation'', PRA 86, 032324 (2012)
+\end{itemize}
+\end{document}

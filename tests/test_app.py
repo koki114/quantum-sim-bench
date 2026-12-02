@@ -121,3 +121,14 @@ def test_displayed_tables_are_arrow_serializable():
     assert tables
     for t in tables:
         pa.Table.from_pandas(t.value)  # 失敗すれば例外
+
+
+def test_qec_tab_runs_and_shows_limits():
+    pytest.importorskip("stim")
+    pytest.importorskip("pymatching")
+    at = fresh()
+    at.multiselect(key="qec_d").set_value([3, 5]).run()
+    at.select_slider(key="qec_shots").set_value(1000).run()
+    at.button(key="run_qec").click().run()
+    assert not at.exception and not at.error
+    assert "qec" in at.session_state and at.session_state["qec"].distances == [3, 5]

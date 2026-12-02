@@ -18,7 +18,7 @@ from qsimbench.jobs import MAX_QUBITS, ExperimentConfig, config_to_toml, execute
 
 st.set_page_config(page_title="量子回路シミュレーション・性能評価ツール", layout="wide")
 
-TAB_NAMES = ["はじめに", "① 回路を試す", "② 規模とコスト", "③ 性能測定", "④ 並列実行の実測例", "⑤ 数式としくみ", "⑥ 用語集"]
+TAB_NAMES = ["はじめに", "① 回路を試す", "② 規模とコスト", "③ 性能測定", "④ 並列実行の実測例", "⑤ 数式としくみ", "⑥ 誤り訂正(QEC)", "⑦ 用語集"]
 
 
 # ---------------------------------------------------------------- 共通部品
@@ -38,7 +38,7 @@ def terms_box(tab: str) -> None:
     with st.expander("📖 この画面で出てくる用語"):
         for t in C.TERMS_BY_TAB[tab]:
             st.markdown(f"**{t}** — {C.GLOSSARY[t][0]}")
-        st.caption("全ての用語は「⑥ 用語集」タブにあります。")
+        st.caption("全ての用語は「⑦ 用語集」タブにあります。")
 
 
 def precheck(n_values: list[int], runs: int | None = None) -> dict:
@@ -433,9 +433,52 @@ with tabs[5]:
         "- **スループット vs 1 ジョブの時間**: 「まとめて終わるまでの時間」と「1 つの計算の時間」は別の量。\n\n"
         "実測の様子は「④ 並列実行の実測例」を見てください。")
 
-# ---- ⑥ 用語集
+# ---- ⑥ 誤り訂正(QEC)
 with tabs[6]:
-    st.header("⑥ 用語集")
+    st.header("⑥ 量子誤り訂正(QEC)の入門: 反復符号")
+    st.markdown(
+        "量子ビットは壊れやすいため、1 つの論理ビットを **d 個の物理ビット**で持ち、隣同士が揃っているか(症候)だけを"
+        "測って誤りを推定・訂正します。ここでは最も単純な**反復符号**を、Stim(回路シミュレータ)と PyMatching(デコーダ)で動かし、"
+        "**物理エラー率 p を下げると、符号距離 d を上げるほど論理エラー率が急に下がる**様子を確かめます。")
+    terms_box("qec")
+    try:
+        from qsimbench import qec
+    except ImportError:
+        qec = None
+        st.error("このタブには stim と pymatching が必要です: `pip install stim pymatching`")
+    if qec is not None:
+        c1, c2 = st.columns(2)
+        ds = c1.multiselect("符号距離 d(奇数)", [3, 5, 7, 9], default=[3, 5, 7], key="qec_d")
+        shots_q = c2.select_slider("各点のショット数", [1000, 5000, 20000], value=5000, key="qec_shots")
+        if st.button("▶ 計算する", key="run_qec", type="primary", disabled=len(ds) < 2):
+            ps_ = [0.005, 0.01, 0.02, 0.04, 0.06, 0.08, 0.1, 0.15]
+            with st.spinner("計算中..."):
+                st.session_state["qec"] = qec.threshold_scan(sorted(ds), ps_, shots_q)
+        if len(ds) < 2:
+            st.info("符号距離を 2 つ以上選んでください(距離による違いを比べるため)。")
+        scan = st.session_state.get("qec")
+        if scan is not None:
+            show_plot(charts.qec_chart(scan), key="qec_chart")
+            cross = qec.estimate_crossing(scan)
+            st.markdown("**結果の読み方**: 左側(p が小さい)では、符号距離が大きいほど論理エラー率が低い。"
+                        "右側(p が大きい)では逆に悪くなる。曲線が交わる付近が**閾値**の目安です。")
+            if cross is not None:
+                st.metric("🟢 最小と最大の d の曲線が交わる p(実測・粗い目安)", f"{cross:.3f}")
+            tbl_q = pd.DataFrame({"物理エラー率 p": scan.ps, **{f"d={d}": scan.rates[d] for d in scan.distances}})
+            st.dataframe(tbl_q, hide_index=True)
+            st.caption(f"各点 {scan.shots:,} ショット。論理エラー率の統計誤差は約 √(r(1−r)/ショット数)(例: r=0.05 で ±"
+                       f"{qec.binomial_stderr(0.05, scan.shots):.4f})。0 だった点は両対数グラフに描けません。")
+        with st.expander("⚠️ この結果の限界(必ず読んでください)"):
+            st.markdown(
+                f"- **反復符号はビット反転しか訂正できません**。位相反転も含めた量子誤りの全部を扱うには、表面符号などが必要です。\n"
+                f"- ノイズは「{qec.NOISE_MODEL if qec else ''}」という単純なモデルで、実機のノイズではありません。\n"
+                "- 「閾値」は符号・ノイズモデル・デコーダごとに違います。ここで出る値を、実機や他の符号の閾値と比べないでください。\n"
+                "- 点線(論理 = 物理)は、符号なしの 1 ビットの目安です。厳密には、ラウンド数も含めた公平な比較ではありません。\n"
+                "- 状態ベクトルシミュレータ(①〜④)とは別の方式(安定化状態)です。Stim は Clifford 回路のみ扱え、速い代わりに任意の回路は扱えません。")
+
+# ---- ⑦ 用語集
+with tabs[7]:
+    st.header("⑦ 用語集")
     q_ = st.text_input("用語を検索", "", key="glossary_q", placeholder="例: 振幅")
     hits = [t for t, (s_, d_) in C.GLOSSARY.items() if q_ in t or q_ in s_ or q_ in d_]
     if not hits:
