@@ -79,13 +79,6 @@ def test_heavy_benchmark_requires_confirmation():
     assert at.button(key="run_bench") is not None
 
 
-def test_parallel_tab_shows_measured_data_and_limits():
-    at = fresh()
-    text = all_text(at)
-    assert "実測データ" in text and "言えないこと" in text and "最適な設定」は断定できません" in text
-    assert "必ず速くなる」わけではありません" in text
-
-
 def test_glossary_search():
     at = fresh()
     at.text_input(key="glossary_q").input("振幅").run()
@@ -132,3 +125,36 @@ def test_qec_tab_runs_and_shows_limits():
     at.button(key="run_qec").click().run()
     assert not at.exception and not at.error
     assert "qec" in at.session_state and at.session_state["qec"].distances == [3, 5]
+
+
+def test_circuit_diagram_shown_for_small_n_and_hidden_for_large_n():
+    at = fresh()
+    at.radio(key="kind_sim").set_value("qft").run()
+    at.button(key="run_sim").click().run()
+    assert not at.exception and not at.error
+    text = all_text(at)
+    assert "回路図" in text and "なぜ QFT のあと" in " ".join(e.label for e in at.expander)
+    at.slider(key="n_sim").set_value(8).run()
+    at.button(key="run_sim").click().run()
+    assert not at.exception
+    assert any("n ≤ 5" in str(i.value) for i in at.info)
+
+
+def test_random_circuit_explained():
+    at = fresh()
+    at.radio(key="kind_sim").set_value("random").run()
+    at.button(key="run_sim").click().run()
+    assert not at.exception and any("ランダム層状回路とは" in e.label for e in at.expander)
+
+
+def test_bitflip_demo_in_qec_tab_single_and_double_error():
+    at = fresh()
+    assert not at.exception
+    assert any("正しく訂正" in str(m.value) or "訂正できました" in str(s.value) for m in at.markdown for s in at.success)
+    at.multiselect(key="bf_errors").set_value([0, 1]).run()
+    assert not at.exception and any("論理的な反転" in str(e.value) for e in at.error)
+
+
+def test_variance_explained_in_bench_tab():
+    at = fresh()
+    assert any("反復間のばらつき" in e.label for e in at.expander)

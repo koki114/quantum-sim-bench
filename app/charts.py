@@ -2,6 +2,8 @@
 
 色だけに頼らないよう、系列ごとにマーカー形状・線種・バーの模様も変えている。
 """
+import math
+
 import numpy as np
 import plotly.graph_objects as go
 
@@ -111,4 +113,83 @@ def qec_chart(scan):
     fig = _layout(fig, "物理エラー率と論理エラー率(両対数)", "物理エラー率 p", "論理エラー率")
     fig.update_xaxes(type="log")
     fig.update_yaxes(type="log")
+    return fig
+
+
+def _state_hover(head: str, state, n, split_after=None, top=8) -> str:
+    """ホバーに出す文章: 見出し + 確率の大きい順の基底状態(確率・振幅)。"""
+    from qsimbench import trace
+    rows = trace.describe_state(state, n, top, split_after)
+    total = trace.count_nonzero(state)
+    lines = [f"<b>{head}</b>", f"この直後の状態(確率が 0 でない基底状態: {total} 個)"]
+    lines += [f"|{b}⟩  確率 {p:.3f}   振幅 {a}" for b, p, a in rows]
+    if total > len(rows):
+        lines.append(f"… ほか {total - len(rows)} 個")
+    return "<br>".join(lines)
+
+
+def circuit_figure(circuit, states, labels=None, basis_index=0, split_after=None, max_gates=60):
+    """量子回路図。ゲートや量子ビットの初期状態にカーソルを合わせると、そこまで実行した直後の状態が出る。
+
+    states[k] は k 番目のゲート直後の状態(states[0] は初期状態)。上が量子ビット 0 番。
+    """
+    from qsimbench import trace
+    n = circuit.n_qubits
+    gates = circuit.gates[:max_gates]
+    G = len(gates)
+    fig = go.Figure()
+    for q in range(n):  # 量子ビットの線
+        fig.add_scatter(x=[-0.3, G + 0.6], y=[q, q], mode="lines", line=dict(color=GRAY, width=1.5), hoverinfo="skip",
+                        showlegend=False)
+    # 初期状態
+    bits = format(basis_index, f"0{n}b")
+    fig.add_scatter(x=[-0.55] * n, y=list(range(n)), mode="text", text=[f"|{b}⟩" for b in bits], textfont=dict(size=13),
+                    hoverinfo="skip", showlegend=False)
+    fig.add_scatter(x=[-0.55], y=[-0.55], mode="markers+text", text=["初期状態"], textposition="middle right",
+                    marker=dict(size=14, color=BLUE, symbol="circle-open"), textfont=dict(size=11),
+                    hovertext=[_state_hover("初期状態(ゲートを 1 つも実行する前)", states[0], n, split_after)],
+                    hoverinfo="text", showlegend=False)
+    single_x, single_y, single_t, single_h, sub_x, sub_y, sub_t = [], [], [], [], [], [], []
+    dot_x, dot_y, dot_h, tgt_x, tgt_y, tgt_h, swp_x, swp_y, swp_h = [], [], [], [], [], [], [], [], []
+    for k, g in enumerate(gates, start=1):
+        name = trace.gate_label(g)
+        head = f"ステップ {k}/{len(circuit.gates)}: {name} を {', '.join(f'q{q}' for q in g.qubits)} に実行"
+        if labels:
+            head += f"<br>{labels[k - 1]}"
+        h = _state_hover(head, states[k], n, split_after)
+        if g.name in ("cx",):
+            c, t = g.qubits
+            fig.add_scatter(x=[k, k], y=[c, t], mode="lines", line=dict(color=GRAY, width=1.5), hoverinfo="skip", showlegend=False)
+            dot_x.append(k); dot_y.append(c); dot_h.append(h); tgt_x.append(k); tgt_y.append(t); tgt_h.append(h)
+        elif g.name == "cp":
+            c, t = g.qubits
+            fig.add_scatter(x=[k, k], y=[c, t], mode="lines", line=dict(color=GRAY, width=1.5), hoverinfo="skip", showlegend=False)
+            dot_x += [k, k]; dot_y += [c, t]; dot_h += [h, h]
+            sub_x.append(k + 0.3); sub_y.append(min(c, t) - 0.25); sub_t.append(f"{math.degrees(g.params[0]):.0f}°")
+        elif g.name == "swap":
+            a, b = g.qubits
+            fig.add_scatter(x=[k, k], y=[a, b], mode="lines", line=dict(color=GRAY, width=1.5), hoverinfo="skip", showlegend=False)
+            swp_x += [k, k]; swp_y += [a, b]; swp_h += [h, h]
+        else:
+            q = g.qubits[0]
+            single_x.append(k); single_y.append(q); single_t.append(g.name.upper()); single_h.append(h)
+            if g.params:
+                sub_x.append(k); sub_y.append(q + 0.36); sub_t.append(f"{math.degrees(g.params[0]):.0f}°")
+    fig.add_scatter(x=single_x, y=single_y, mode="markers+text", text=single_t, textfont=dict(size=12, color="#111111"),
+                    marker=dict(symbol="square", size=34, color="#ffffff", line=dict(color=BLUE, width=2)),
+                    hovertext=single_h, hoverinfo="text", showlegend=False)
+    fig.add_scatter(x=dot_x, y=dot_y, mode="markers", marker=dict(symbol="circle", size=11, color=BLUE),
+                    hovertext=dot_h, hoverinfo="text", showlegend=False)
+    fig.add_scatter(x=tgt_x, y=tgt_y, mode="markers", marker=dict(symbol="circle-cross-open", size=26, color=BLUE,
+                    line=dict(width=2)), hovertext=tgt_h, hoverinfo="text", showlegend=False)
+    fig.add_scatter(x=swp_x, y=swp_y, mode="markers", marker=dict(symbol="x", size=16, color=BLUE, line=dict(width=2)),
+                    hovertext=swp_h, hoverinfo="text", showlegend=False)
+    fig.add_scatter(x=sub_x, y=sub_y, mode="text", text=sub_t, textfont=dict(size=10, color=ORANGE), hoverinfo="skip",
+                    showlegend=False)
+    fig.update_xaxes(range=[-1.2, G + 0.9], showgrid=False, zeroline=False, showticklabels=False, fixedrange=True)
+    fig.update_yaxes(range=[n - 0.4, -0.9], tickvals=list(range(n)), ticktext=[f"q{q}" for q in range(n)],
+                     showgrid=False, zeroline=False, fixedrange=True)
+    fig.update_layout(height=max(220, 70 * n + 70), width=max(640, 56 * G + 140), margin=dict(l=10, r=10, t=10, b=10),
+                      hoverlabel=dict(align="left", font_size=13), font=dict(size=13),
+                      plot_bgcolor="rgba(0,0,0,0)")
     return fig

@@ -13,32 +13,33 @@ import streamlit as st  # noqa: E402
 
 import charts  # noqa: E402
 import content as C  # noqa: E402
-from qsimbench import circuits, explain, statevector as sv  # noqa: E402
+import lessons  # noqa: E402
+from qsimbench import bitflip, circuits, explain, statevector as sv, trace  # noqa: E402
 from qsimbench.jobs import MAX_QUBITS, ExperimentConfig, config_to_toml, execute, run_point  # noqa: E402
 
 st.set_page_config(page_title="量子回路シミュレーション・性能評価ツール", layout="wide")
 
-TAB_NAMES = ["はじめに", "① 回路を試す", "② 規模とコスト", "③ 性能測定", "④ 並列実行の実測例", "⑤ 数式としくみ", "⑥ 誤り訂正(QEC)", "⑦ 用語集"]
+TAB_NAMES = ["はじめに", "① 回路を試す", "② 規模とコスト", "③ 性能測定", "④ 数式としくみ", "⑤ 誤り訂正(QEC)", "⑥ 用語集"]
 
 
 # ---------------------------------------------------------------- 共通部品
 _PLOT_WIDTH_PARAM = "width" in inspect.signature(st.plotly_chart).parameters  # 新しい Streamlit は width="stretch"
 
 
-def show_plot(fig, key: str, container=None) -> None:
+def show_plot(fig, key: str, container=None, stretch: bool = True) -> None:
     """グラフ表示。key は必須(同一内容のグラフが複数あっても ID が重複しないように、場所ごとに固定)。"""
     target = container or st
     if _PLOT_WIDTH_PARAM:
-        target.plotly_chart(fig, width="stretch", key=key)
+        target.plotly_chart(fig, width="stretch" if stretch else "content", key=key)
     else:
-        target.plotly_chart(fig, use_container_width=True, key=key)
+        target.plotly_chart(fig, use_container_width=stretch, key=key)
 
 
 def terms_box(tab: str) -> None:
     with st.expander("📖 この画面で出てくる用語"):
         for t in C.TERMS_BY_TAB[tab]:
             st.markdown(f"**{t}** — {C.GLOSSARY[t][0]}")
-        st.caption("全ての用語は「⑦ 用語集」タブにあります。")
+        st.caption("全ての用語は「⑥ 用語集」タブにあります。")
 
 
 def precheck(n_values: list[int], runs: int | None = None) -> dict:
@@ -79,6 +80,32 @@ def run_simulation(kind, n, input_value, shots, seed, depth) -> dict:
             "circuit": circ, "state": state, "probs": probs, "counts": counts, "row": run_point(cfg, n)}
 
 
+def show_circuit_section(circuit, basis_index: int, key: str, labels=None, split_after=None, heading="#### 回路図") -> None:
+    """回路図(ホバーで、そこまで実行した直後の状態を表示)と、ステップを選んで状態を表で見る部品。"""
+    G = len(circuit)
+    st.markdown(f"{heading}(カーソルを合わせると、そこまでの計算結果が出ます)")
+    st.caption("上が量子ビット 0 番。左から右へ、ゲートを順に実行します。**ゲートや「初期状態」にカーソルを合わせる**と、"
+               "そのゲートを実行した直後の状態(確率と振幅「大きさ∠位相」)が表示されます。スマホなど、カーソルを使えない場合は、下のスライダーを使ってください。")
+    steps = trace.simulate_steps(circuit, basis_index)
+    fig = charts.circuit_figure(circuit, steps, labels, basis_index, split_after)
+    show_plot(fig, f"{key}_fig", stretch=G <= 24)
+    if G > 60:
+        st.caption(f"ゲートが {G} 個あるため、回路図は先頭の 60 個だけを描いています(下のスライダーは全ステップに対応)。")
+    k = st.slider("何個目のゲートまで実行した状態を見るか(0 = 初期状態)", 0, G, G, key=f"{key}_step")
+    if k == 0:
+        st.markdown("**初期状態**(ゲートを 1 つも実行していない)")
+    else:
+        g = circuit.gates[k - 1]
+        st.markdown(f"**ステップ {k}: {trace.gate_label(g)} を {', '.join(f'q{q}' for q in g.qubits)} に実行した直後**"
+                    + (f" — {labels[k - 1]}" if labels else ""))
+    rows = trace.describe_state(steps[k], circuit.n_qubits, 16, split_after)
+    st.table(pd.DataFrame({"ビット列": [f"|{b}⟩" for b, _, _ in rows], "確率": [f"{p:.4f}" for _, p, _ in rows],
+                           "振幅(大きさ∠位相)": [a for _, _, a in rows]}))
+    total = trace.count_nonzero(steps[k])
+    st.caption(f"確率が 0 でない基底状態は {total} 個" + (f"(確率の大きい順に先頭 {len(rows)} 個を表示)" if total > len(rows) else "")
+               + "。位相の単位は π(例: +0.50π = 90°)。")
+
+
 def show_simulation(res: dict, prefix: str) -> None:
     kind, n, probs, row = res["kind"], res["n"], res["probs"], res["row"]
     st.markdown("#### 1. 実行条件")
@@ -102,6 +129,16 @@ def show_simulation(res: dict, prefix: str) -> None:
                                        res["shots"]), f"{prefix}_prob")
     if kind == "qft":
         show_plot(charts.phase_chart(n, res["state"]), f"{prefix}_phase")
+    if n <= 5:
+        show_circuit_section(res["circuit"], res["input_value"], f"{prefix}_circ")
+    else:
+        st.info("回路図は n ≤ 5 のときだけ表示します(状態の数が多すぎて、ホバー表示が読めなくなるため)。n を 5 以下にして試してください。")
+    if kind == "qft":
+        with st.expander("📘 なぜ QFT のあと、確率が全部均等になるのか", expanded=(n <= 5)):
+            st.markdown(lessons.EXPLAIN_QFT)
+    elif kind == "random":
+        with st.expander("📘 ランダム層状回路とは何か", expanded=(n <= 5)):
+            st.markdown(lessons.EXPLAIN_RANDOM)
     with st.expander("複素振幅の値(実部・虚部・大きさ・位相)を見る"):
         idx = np.arange(min(2**n, 64))
         a = res["state"][idx]
@@ -237,6 +274,8 @@ with tabs[3]:
         for name, text in C.METRICS:
             st.markdown(f"**{name}** — {text}")
         st.latex(C.LATEX["cv"])
+    with st.expander("❓ 「反復間のばらつき」とは?"):
+        st.markdown(lessons.EXPLAIN_VARIANCE)
     kind_b = st.selectbox("**回路**", circuits.CIRCUIT_KINDS, format_func=C.KIND_LABEL.get, key="kind_bench")
     lo, hi = st.slider("**測定する量子ビット数の範囲**", 2, MAX_QUBITS, (4, 14), key="range_bench",
                        help="この範囲の n を順に測ります。大きい n ほど時間とメモリが必要です。")
@@ -305,7 +344,7 @@ with tabs[3]:
                         "- 小さい n では時間が Python の準備時間に支配され、n に対して増えません。")
             st.markdown("#### 5. 次に試すとよい操作")
             st.markdown("- 反復回数を増やして、変動係数が下がるか見る。\n- 回路を QFT に変えて比べる(同じ条件で比べる)。\n"
-                        "- 並列実行の影響は「④ 並列実行の実測例」を見る。")
+                        "- 条件を変えて、結果を比べる(同じ条件で、複数回測ってから比べる)。")
             d1, d2, d3 = st.columns(3)
             d1.download_button("結果 CSV", df.to_csv(index=False).encode("utf-8-sig"), f"{rec.run_id}_results.csv", "text/csv")
             d2.download_button("実験条件 (TOML)", config_to_toml(ExperimentConfig(**rec.config)), f"{rec.run_id}_config.toml")
@@ -313,61 +352,9 @@ with tabs[3]:
                                                                   "duration_s": rec.duration_s, "log": rec.log}).to_json(indent=2),
                                f"{rec.run_id}_job.json")
 
-# ---- ④ 並列実行の実測例
+# ---- ④ 数式としくみ
 with tabs[4]:
-    st.header("④ 並列実行の実測例")
-    st.write("複数のジョブを同時に動かす「ワーカー数」と、ジョブ内の計算を分担する「スレッド数」を変えて測った**実測データ**です"
-             "(このアプリを作った PC で事前に測定したもの。この画面では計算しません)。")
-    terms_box("parallel")
-    st.markdown("**ワーカー数** = 同時に動かすジョブの数 / **スレッド数** = 1 つのジョブ内で計算を分担する数。"
-                "別々の設定で、効く場所が違います。**どちらも「増やせば必ず速くなる」わけではありません。**")
-    data = explain.load_measured_sweep()
-    if data is None:
-        st.info("同梱の測定データが見つかりません。`python -m qsimbench sweep configs/example_sweep.toml` で作成できます。")
-    else:
-        meta, s, r = data["meta"], data["summary"], data["rounds"]
-        env = meta["environment"]
-        nmax = int(r["nmax"].iloc[0])
-        st.caption(
-            f"測定日 {meta['started_at'][:10]} / CPU {env.get('cpu', '不明')[:40]}(論理 {meta['logical_cores']} コア・物理 "
-            f"{meta['physical_cores']} コア) / 回路 {meta['config']['circuit'].upper()} n={meta['config']['qubits']} / "
-            f"各条件 {meta['jobs_per_condition']} ジョブ × {meta['rounds']} ラウンド / 条件の順序の seed={meta['sweep_seed']} / "
-            f"実行モード: CPU のみ(GPU 未使用)")
-        if meta["skipped_conditions"]:
-            sk = meta["skipped_conditions"][0]
-            st.caption(f"スキップした条件: ワーカー {sk['workers']} × スレッド {sk['threads']}(合計 {sk['workers'] * sk['threads']} > "
-                       f"論理コア数 {meta['logical_cores']}。今回の測定における保守的な制限で、これが常に遅いという意味ではありません)")
-        g1, g2 = st.columns(2)
-        show_plot(charts.sweep_wall_chart(s), "sweep_wall", g1)
-        show_plot(charts.sweep_job_chart(s, nmax), "sweep_job", g2)
-        st.markdown("左: **スループット**(まとめて終わるまでの時間)。右: **1 ジョブあたり**の計算時間。この 2 つは別の量です。")
-        st.dataframe(s.rename(columns={
-            "workers": "ワーカー数", "threads": "スレッド数", "rounds": "ラウンド数", "wall_s_median": "経過時間 中央値[s]",
-            "wall_s_min": "経過時間 最小[s]", "wall_s_max": "経過時間 最大[s]", "wall_s_cv": "経過時間 変動係数",
-            "circuit_nmax_s_median_of_rounds": f"回路時間 n={nmax} 中央値[s]",
-            "wall_speedup_median_vs_baseline": "経過時間の短縮率(対 1×1)",
-            "wall_range_overlaps_baseline": "範囲が 1×1 と重なる"})[
-            ["ワーカー数", "スレッド数", "ラウンド数", "経過時間 中央値[s]", "経過時間 最小[s]", "経過時間 最大[s]",
-             "経過時間 変動係数", f"回路時間 n={nmax} 中央値[s]", "経過時間の短縮率(対 1×1)", "範囲が 1×1 と重なる"]],
-            hide_index=True)
-        st.markdown("#### 結果の読み方")
-        for line in explain.sweep_reading(s, nmax):
-            st.markdown(f"- {line}")
-        st.markdown("#### 言えること・言えないこと")
-        st.markdown(
-            "- ✅ 測定した PC・この負荷では、ワーカー数を増やすと経過時間は短くなりました(ただし 1 ジョブあたりの計算時間は伸びています)。\n"
-            "- ✅ スレッド数の設定は、全ジョブで実際に適用されたことを確認済みです(要求値と `threadpoolctl` の検出値が一致)。\n"
-            "- ❌ スレッド数の効果は、ばらつきの範囲内で、有無を断定できません。\n"
-            "- ❌ 遅くなる原因(メモリ帯域・ハイパースレッディング・CPU 周波数など)は切り分けていません。\n"
-            "- ❌ 「最適な設定」は断定できません。測定は 1 台の PC・1 種類の負荷・3 ラウンドで、外れ値も含みます。"
-            "他の PC・GPU・クラスタに当てはまるとは限りません。")
-        with st.expander("自分の PC で再現する(コマンド)"):
-            st.code("python -m qsimbench sweep configs/example_sweep.toml --workers 1 2 4 --threads 1 2 4 "
-                    "--jobs-per-condition 4 --rounds 3 --seed 0", language="powershell")
-
-# ---- ⑤ 数式としくみ
-with tabs[5]:
-    st.header("⑤ 数式としくみ")
+    st.header("④ 数式としくみ")
     st.write("各項目は「直感 → 数式 → 記号の意味 → 具体例 → このアプリとの対応」の順です。具体例の数値は、このアプリで実際に計算した値です。")
     terms_box("math")
 
@@ -431,22 +418,62 @@ with tabs[5]:
         "- **資源競合**: 同時に動くものが CPU のコア・キャッシュ・メモリ帯域を取り合うため、1 つあたりは遅くなることがある。\n"
         "- **オーバーヘッド**: プロセスの起動や管理など、計算以外の時間。\n"
         "- **スループット vs 1 ジョブの時間**: 「まとめて終わるまでの時間」と「1 つの計算の時間」は別の量。\n\n"
-        "実測の様子は「④ 並列実行の実測例」を見てください。")
+        "並列実行の実測は、コマンドライン(`python -m qsimbench sweep ...`)で行えます。詳しくは README を参照してください。")
 
-# ---- ⑥ 誤り訂正(QEC)
-with tabs[6]:
-    st.header("⑥ 量子誤り訂正(QEC)の入門: 反復符号")
+# ---- ⑤ 誤り訂正(QEC)
+with tabs[5]:
+    st.header("⑤ 量子誤り訂正(QEC)の入門: 反復符号")
     st.markdown(
-        "量子ビットは壊れやすいため、1 つの論理ビットを **d 個の物理ビット**で持ち、隣同士が揃っているか(症候)だけを"
-        "測って誤りを推定・訂正します。ここでは最も単純な**反復符号**を、Stim(回路シミュレータ)と PyMatching(デコーダ)で動かし、"
-        "**物理エラー率 p を下げると、符号距離 d を上げるほど論理エラー率が急に下がる**様子を確かめます。")
+        "量子ビットは壊れやすいため、1 つの論理ビットを **複数の物理ビット**で持ち、隣同士が揃っているか(症候)だけを"
+        "測って、誤りを見つけて直します。ここでは最も単純な **ビット反転符号** (反復符号)を、2 通りで動かします。\n\n"
+        "1. **3 量子ビットの符号を、回路図で 1 ステップずつ追う**(このアプリの状態ベクトルシミュレータで計算)\n"
+        "2. **符号距離を変えて、論理エラー率を大量にシミュレーション**(Stim と PyMatching を使用)")
     terms_box("qec")
+
+    # ---- 1. 回路で見る 3 量子ビット符号
+    st.subheader("1. 3 量子ビットの符号を回路で見る")
+    st.markdown(
+        "- **q0〜q2** がデータ、**q3, q4** が症候を読むための補助の量子ビットです。\n"
+        "- 手順: ① 守りたい状態 α|0⟩+β|1⟩ を q0 に用意 → ② CX 2 つで符号化(α|000⟩+β|111⟩。状態のコピーではなく、もつれさせる) → "
+        "③ **誤りを入れる**(選んだ量子ビットを X で反転) → ④ **症候測定**(q3 に q0⊕q1、q4 に q1⊕q2 のパリティを写す。α, β には触れない) → "
+        "⑤ 症候から誤りの位置を推定して X で訂正。")
+    c1, c2 = st.columns(2)
+    theta_deg = c1.slider("守りたい状態の角度 θ(RY(θ) で α=cos(θ/2), β=sin(θ/2))", 0, 180, 60, key="bf_theta")
+    errs = c2.multiselect("ビット反転(X 誤り)を入れる量子ビット", [0, 1, 2], default=[1], key="bf_errors",
+                          help="1 つだけなら訂正できる。2 つ以上だと、この符号では訂正できない。")
+    demo = bitflip.run(float(theta_deg), tuple(errs))
+    show_circuit_section(demo.circuit, 0, "bf", demo.labels, split_after=3, heading="##### 回路図")
+    m1, m2, m3 = st.columns(3)
+    m1.metric("症候 (q3, q4)", f"({demo.syndrome[0]}, {demo.syndrome[1]})")
+    m2.metric("訂正した量子ビット", "なし" if demo.corrected_qubit is None else f"q{demo.corrected_qubit}")
+    m3.metric("🟢 元の符号化状態との一致度", f"{demo.fidelity:.3f}")
+    if len(errs) == 0:
+        st.info("誤りがないので、症候は (0, 0) で、何も訂正しません。")
+    elif len(errs) == 1:
+        st.success("誤りが 1 つなので、症候から位置が分かり、訂正できました。症候は誤りの位置だけを教え、α, β の値は知らないまま直せます(一致度 1)。")
+    else:
+        st.error(f"誤りが {len(errs)} 個なので、症候は『別の量子ビットが 1 つ反転した』ときと同じになり、"
+                 "誤った訂正をして**論理的な反転(|000⟩と|111⟩の入れ替わり)が残りました**。1 つしか直せない符号の限界です。"
+                 f"一致度は 4α²β² = {4 * demo.alpha**2 * demo.beta**2:.3f}(α=β のときは、反転しても同じ状態なので 1 に見えます)。")
+    st.caption("限界: この符号が直せるのはビット反転(X 誤り)だけで、位相反転(Z 誤り)は直せません。"
+               "また、症候用の補助量子ビットの値は、ここでは確定した値として読んでいます(実機では測定)。")
+
+    # ---- 2. Stim での大規模シミュレーション
+    st.subheader("2. 符号距離を変えて、論理エラー率をシミュレーションする")
+    st.markdown(
+        "物理エラー率 p を変えながら、**符号距離 d(データ量子ビットの数)** ごとの論理エラー率を測ります。"
+        "**p が小さいときは d を上げるほど論理エラー率が下がり、p が大きいと逆効果**になります。")
     try:
         from qsimbench import qec
     except ImportError:
         qec = None
-        st.error("このタブには stim と pymatching が必要です: `pip install stim pymatching`")
+        st.error("この部分には stim と pymatching が必要です: `pip install stim pymatching`")
     if qec is not None:
+        with st.expander("Stim が実際に動かしている回路(d=3, 症候測定 1 ラウンド、ノイズなし)を見る"):
+            st.code(str(qec.build_circuit(3, 1, 0.0).diagram("timeline-text")), language="text")
+            st.caption("R=リセット、X(CX の標的側)、@=制御、MR=測定してリセット、M=測定、DETECTOR=症候が変化したか、"
+                       "OBSERVABLE_INCLUDE=論理量子ビットの値。q0, q2, q4 がデータ、q1, q3 が症候用の補助量子ビットです。"
+                       "実際の計算では、これにノイズ(確率 p の誤り)を加えて何万回も実行します。")
         c1, c2 = st.columns(2)
         ds = c1.multiselect("符号距離 d(奇数)", [3, 5, 7, 9], default=[3, 5, 7], key="qec_d")
         shots_q = c2.select_slider("各点のショット数", [1000, 5000, 20000], value=5000, key="qec_shots")
@@ -470,15 +497,15 @@ with tabs[6]:
                        f"{qec.binomial_stderr(0.05, scan.shots):.4f})。0 だった点は両対数グラフに描けません。")
         with st.expander("⚠️ この結果の限界(必ず読んでください)"):
             st.markdown(
-                f"- **反復符号はビット反転しか訂正できません**。位相反転も含めた量子誤りの全部を扱うには、表面符号などが必要です。\n"
-                f"- ノイズは「{qec.NOISE_MODEL if qec else ''}」という単純なモデルで、実機のノイズではありません。\n"
+                "- **反復符号はビット反転しか訂正できません**。位相反転も含めた量子誤りの全部を扱うには、表面符号などが必要です。\n"
+                f"- ノイズは「{qec.NOISE_MODEL}」という単純なモデルで、実機のノイズではありません。\n"
                 "- 「閾値」は符号・ノイズモデル・デコーダごとに違います。ここで出る値を、実機や他の符号の閾値と比べないでください。\n"
                 "- 点線(論理 = 物理)は、符号なしの 1 ビットの目安です。厳密には、ラウンド数も含めた公平な比較ではありません。\n"
-                "- 状態ベクトルシミュレータ(①〜④)とは別の方式(安定化状態)です。Stim は Clifford 回路のみ扱え、速い代わりに任意の回路は扱えません。")
+                "- Stim は Clifford 回路だけを扱う、状態ベクトル法とは別の方式(安定化状態)のシミュレータです。速い代わりに、任意の回路は扱えません。")
 
-# ---- ⑦ 用語集
-with tabs[7]:
-    st.header("⑦ 用語集")
+# ---- ⑥ 用語集
+with tabs[6]:
+    st.header("⑥ 用語集")
     q_ = st.text_input("用語を検索", "", key="glossary_q", placeholder="例: 振幅")
     hits = [t for t, (s_, d_) in C.GLOSSARY.items() if q_ in t or q_ in s_ or q_ in d_]
     if not hits:
