@@ -14,6 +14,12 @@ import streamlit as st  # noqa: E402
 import charts  # noqa: E402
 import content as C  # noqa: E402
 import lessons  # noqa: E402
+
+# Streamlit Cloud は再デプロイ後も古い app/ のモジュールをメモリに残すことがあるため、毎回読み込み直す
+import importlib  # noqa: E402
+
+for _m in (C, charts, lessons):
+    importlib.reload(_m)
 from qsimbench import bitflip, circuits, explain, statevector as sv, trace  # noqa: E402
 from qsimbench.jobs import MAX_QUBITS, ExperimentConfig, config_to_toml, execute, run_point  # noqa: E402
 
